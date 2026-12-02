@@ -268,13 +268,12 @@ func ThemeFromJSON(data []byte) (Theme, error) {
 	}, nil
 }
 
-// LoadUserThemes scans dir for *.json files, parses them as themes,
-// and registers any valid ones into the global theme registry.
-func LoadUserThemes(dir string) {
+func LoadUserThemes(dir string) []Theme {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return
+		return nil
 	}
+	var themes []Theme
 	for _, e := range entries {
 		if e.IsDir() || filepath.Ext(e.Name()) != ".json" {
 			continue
@@ -287,8 +286,9 @@ func LoadUserThemes(dir string) {
 		if err != nil {
 			continue
 		}
-		themeRegistry[t.name] = t
+		themes = append(themes, t)
 	}
+	return themes
 }
 
 func applyTheme(t Theme) {

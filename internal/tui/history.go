@@ -231,35 +231,42 @@ func (m Model) updateHistory(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m Model) handleHistoryAction(msg historyActionMsg) (tea.Model, tea.Cmd) {
 	switch msg.action {
 	case "close":
-		m.historyVisible = false
+		m.overlay = overlayNone
 		return m, nil
 	case "load":
 		req := requestFromHistory(msg.entry)
-		m.historyVisible = false
+		m.overlay = overlayNone
 		m.editor = m.editor.Load(&req, m.sidebar.activeCollID)
 		m = m.focusPanel(rfEditor)
 		return m, nil
 	case "replay":
 		req := requestFromHistory(msg.entry)
-		m.historyVisible = false
+		m.overlay = overlayNone
 		m.editor = m.editor.Load(&req, m.sidebar.activeCollID)
 		m = m.focusPanel(rfEditor)
 		return m.doSend()
 	case "save":
-		m.historyVisible = false
+		m.overlay = overlayNone
 		return m, saveHistoryRequestCmd(m.store, m.sidebar.activeCollID, msg.entry)
 	case "diff":
-		m.historyVisible = false
+		m.overlay = overlayNone
 		others := make([]store.HistoryEntry, 0, len(m.history.entries))
 		for _, e := range m.history.entries {
 			if e.ID != msg.entry.ID {
 				others = append(others, e)
 			}
 		}
-		m.diff = newDiff(msg.entry.Response.Body, others)
-		m.diff = m.diff.SetSize(m.paneContentWidth(m.responsePaneWidth()), m.contentHeight())
-		m.diffVisible = true
-		return m, nil
+		return m.openDiff(msg.entry.Response.Body, others), nil
 	}
 	return m, nil
+}
+
+func loadHistoryForDiffCmd(st *store.Store, currentBody string) tea.Cmd {
+	return func() tea.Msg {
+		h, _ := st.LoadHistory()
+		if h == nil {
+			return historyLoadedMsg{currentBody: currentBody}
+		}
+		return historyLoadedMsg{entries: h.Entries, currentBody: currentBody}
+	}
 }

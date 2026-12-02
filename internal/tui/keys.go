@@ -98,8 +98,8 @@ var keys = keyMap{
 		key.WithHelp("/", "search"),
 	),
 	Import: key.NewBinding(
-		key.WithKeys("ctrl+i"),
-		key.WithHelp("ctrl+i", "import"),
+		key.WithKeys("alt+i"),
+		key.WithHelp("alt+i", "import"),
 	),
 	Export: key.NewBinding(
 		key.WithKeys("ctrl+x"),

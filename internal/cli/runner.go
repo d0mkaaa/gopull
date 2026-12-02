@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/d0mkaaa/gopull/internal/client"
 	"github.com/d0mkaaa/gopull/internal/core"
 	"github.com/d0mkaaa/gopull/internal/plugins"
 	"github.com/d0mkaaa/gopull/internal/store"
@@ -28,8 +30,11 @@ type runRow struct {
 	Elapsed   int64  `json:"elapsed_ms"`
 	Passed    int    `json:"passed"`
 	Failed    int    `json:"failed"`
+	Attempts  int    `json:"attempts,omitempty"`
 	Error     string `json:"error,omitempty"`
 	Skipped   bool   `json:"skipped,omitempty"`
+
+	transportFailed bool
 }
 
 type runReport struct {
@@ -60,6 +65,8 @@ func Run(args []string, version string) int {
 	noPlugins := fs.Bool("no-plugins", false, "disable local plugins")
 	offline := fs.Bool("offline", false, "print built requests without sending")
 	iterations := fs.Int("iteration-count", 1, "number of collection iterations")
+	retries := fs.Int("retry", 0, "retry idempotent requests on transport error or 5xx")
+	retryDelayMs := fs.Int("retry-delay", 0, "delay between retries in milliseconds")
 	includeTags := fs.String("tags", "", "comma-separated tags to include")
 	excludeTags := fs.String("exclude-tags", "", "comma-separated tags to exclude")
 	var envVars repeatFlags
@@ -102,6 +109,7 @@ func Run(args []string, version string) int {
 	if *iterations < 1 {
 		*iterations = 1
 	}
+	retry := retryPolicy{max: max(*retries, 0), delay: time.Duration(max(*retryDelayMs, 0)) * time.Millisecond}
 	for iter := 1; iter <= *iterations; iter++ {
 		for _, id := range c.Order {
 			req := c.Requests[id]
@@ -117,7 +125,7 @@ func Run(args []string, version string) int {
 				}
 				continue
 			}
-			row := runOne(*req, iter, resolved, pr, jar, time.Duration(*timeoutSecs)*time.Second)
+			row := runOne(*req, iter, resolved, pr, jar, time.Duration(*timeoutSecs)*time.Second, retry)
 			out.Results = append(out.Results, row)
 			if row.Error != "" || row.Failed > 0 || row.Status >= 400 {
 				out.Failed++
@@ -158,7 +166,7 @@ func normalizeRunArgs(args []string) []string {
 	var flags []string
 	var positional []string
 	takesValue := map[string]bool{
-		"-env": true, "--env": true, "-env-file": true, "--env-file": true, "-report": true, "--report": true, "-timeout": true, "--timeout": true, "-iteration-count": true, "--iteration-count": true, "-tags": true, "--tags": true, "-exclude-tags": true, "--exclude-tags": true,
+		"-env": true, "--env": true, "-env-file": true, "--env-file": true, "-report": true, "--report": true, "-timeout": true, "--timeout": true, "-iteration-count": true, "--iteration-count": true, "-tags": true, "--tags": true, "-exclude-tags": true, "--exclude-tags": true, "-retry": true, "--retry": true, "-retry-delay": true, "--retry-delay": true,
 	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -179,11 +187,46 @@ func normalizeRunArgs(args []string) []string {
 	return append(flags, positional...)
 }
 
-func runOne(req store.Request, iteration int, env store.ResolvedEnvironment, pr *plugins.Runner, jar *cookiejar.Jar, fallback time.Duration) runRow {
+type retryPolicy struct {
+	max   int
+	delay time.Duration
+}
+
+func (p retryPolicy) allows(method string, row runRow, attempts int) bool {
+	if attempts > p.max || !idempotent(method) {
+		return false
+	}
+	return row.transportFailed || row.Status >= 500
+}
+
+func idempotent(method string) bool {
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case "", http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace, http.MethodPut, http.MethodDelete:
+		return true
+	}
+	return false
+}
+
+func runOne(req store.Request, iteration int, env store.ResolvedEnvironment, pr *plugins.Runner, jar *cookiejar.Jar, fallback time.Duration, retry retryPolicy) runRow {
 	timeout := fallback
 	if req.Options.TimeoutSecs > 0 {
 		timeout = time.Duration(req.Options.TimeoutSecs) * time.Second
 	}
+
+	attempts := 1
+	row := attemptOne(req, iteration, env, pr, jar, timeout)
+	for retry.allows(req.Method, row, attempts) {
+		if retry.delay > 0 {
+			time.Sleep(retry.delay)
+		}
+		attempts++
+		row = attemptOne(req, iteration, env, pr, jar, timeout)
+	}
+	row.Attempts = attempts
+	return row
+}
+
+func attemptOne(req store.Request, iteration int, env store.ResolvedEnvironment, pr *plugins.Runner, jar *cookiejar.Jar, timeout time.Duration) runRow {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	start := time.Now()
@@ -191,6 +234,7 @@ func runOne(req store.Request, iteration int, env store.ResolvedEnvironment, pr 
 	row := runRow{Name: req.Name, Method: req.Method, URL: req.URL, Iteration: iteration, Elapsed: time.Since(start).Milliseconds()}
 	if err != nil {
 		row.Error = err.Error()
+		row.transportFailed = errors.As(err, new(*client.TransportError))
 		return row
 	}
 	resp := run.Response
@@ -221,6 +265,9 @@ func printTextReport(r runReport, version string) {
 			state = "FAIL"
 		}
 		detail := fmt.Sprintf("%s %s", row.Method, row.URL)
+		if row.Attempts > 1 {
+			detail += fmt.Sprintf(" attempts=%d", row.Attempts)
+		}
 		if row.Error != "" {
 			detail += " error=" + row.Error
 		}

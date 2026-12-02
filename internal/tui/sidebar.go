@@ -332,8 +332,12 @@ func (m SidebarModel) SetSize(w, h int) SidebarModel {
 	return m
 }
 
-func (m SidebarModel) InReqsMode() bool                 { return m.mode == modeReqs }
-func (m SidebarModel) PendingDelete() bool              { return m.pendingDeleteID != "" }
+func (m SidebarModel) InReqsMode() bool    { return m.mode == modeReqs }
+func (m SidebarModel) PendingDelete() bool { return m.pendingDeleteID != "" }
+
+func (m SidebarModel) TakesText() bool {
+	return m.renaming || m.list.FilterState() == list.Filtering
+}
 func (m SidebarModel) Collections() []*store.Collection { return m.collections }
 
 func (m SidebarModel) RefreshTheme() SidebarModel {
@@ -407,7 +411,7 @@ func (m SidebarModel) View() string {
 			hint.Render("  no collections yet"),
 			"",
 			hint.Render("  ctrl+s  save a request"),
-			hint.Render("  ctrl+i  import collection"),
+			hint.Render("  alt+i   import"),
 		)
 	}
 

@@ -9,9 +9,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -43,6 +45,20 @@ type Request struct {
 	Jar     *cookiejar.Jar
 }
 
+// Timing is a per-phase breakdown of a request's lifecycle, captured via
+// net/http/httptrace. Phases that don't run (e.g. DNS and TLS on a reused
+// keep-alive connection, or TLS on plain HTTP) stay zero.
+type Timing struct {
+	Redirect time.Duration
+	DNS      time.Duration
+	Connect  time.Duration
+	TLS      time.Duration
+	TTFB     time.Duration
+	Download time.Duration
+	Total    time.Duration
+	Reused   bool
+}
+
 type Response struct {
 	Status     string
 	StatusCode int
@@ -51,7 +67,101 @@ type Response struct {
 	Elapsed    time.Duration
 	Stream     io.ReadCloser
 	StartTime  time.Time
+	Timing     Timing
 }
+
+// traceCollector accumulates httptrace phase timings for a single request.
+// Callbacks may fire on different goroutines (dual-stack dialing), so access
+// is guarded for the race detector.
+type traceCollector struct {
+	mu           sync.Mutex
+	hops         int
+	hopStart     time.Time
+	dnsStart     time.Time
+	connectStart time.Time
+	tlsStart     time.Time
+	firstByte    time.Time
+	t            Timing
+}
+
+func (c *traceCollector) trace() *httptrace.ClientTrace {
+	locked := func(f func()) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		f()
+	}
+	return &httptrace.ClientTrace{
+		GetConn: func(string) {
+			locked(func() {
+				c.hops++
+				c.hopStart = time.Now()
+				c.dnsStart, c.connectStart, c.tlsStart = time.Time{}, time.Time{}, time.Time{}
+				c.t.DNS, c.t.Connect, c.t.TLS, c.t.Reused = 0, 0, 0, false
+			})
+		},
+		DNSStart: func(httptrace.DNSStartInfo) {
+			locked(func() { c.dnsStart = time.Now() })
+		},
+		DNSDone: func(httptrace.DNSDoneInfo) {
+			locked(func() {
+				if !c.dnsStart.IsZero() {
+					c.t.DNS = time.Since(c.dnsStart)
+				}
+			})
+		},
+		ConnectStart: func(_, _ string) {
+			locked(func() {
+				if c.connectStart.IsZero() {
+					c.connectStart = time.Now()
+				}
+			})
+		},
+		ConnectDone: func(_, _ string, err error) {
+			locked(func() {
+				if err == nil && c.t.Connect == 0 && !c.connectStart.IsZero() {
+					c.t.Connect = time.Since(c.connectStart)
+				}
+			})
+		},
+		TLSHandshakeStart: func() {
+			locked(func() { c.tlsStart = time.Now() })
+		},
+		TLSHandshakeDone: func(tls.ConnectionState, error) {
+			locked(func() {
+				if !c.tlsStart.IsZero() {
+					c.t.TLS = time.Since(c.tlsStart)
+				}
+			})
+		},
+		GotConn: func(info httptrace.GotConnInfo) {
+			locked(func() { c.t.Reused = info.Reused })
+		},
+		GotFirstResponseByte: func() {
+			locked(func() { c.firstByte = time.Now() })
+		},
+	}
+}
+
+func (c *traceCollector) finish(start time.Time, bodyRead bool) Timing {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.hops > 1 {
+		c.t.Redirect = c.hopStart.Sub(start)
+	}
+	if !c.firstByte.IsZero() {
+		c.t.TTFB = c.firstByte.Sub(start)
+		if bodyRead {
+			c.t.Download = time.Since(c.firstByte)
+		}
+	}
+	c.t.Total = time.Since(start)
+	return c.t
+}
+
+type TransportError struct{ Err error }
+
+func (e *TransportError) Error() string { return e.Err.Error() }
+func (e *TransportError) Unwrap() error { return e.Err }
 
 func Send(ctx context.Context, req Request) (*Response, error) {
 	method := strings.ToUpper(strings.TrimSpace(req.Method))
@@ -65,6 +175,9 @@ func Send(ctx context.Context, req Request) (*Response, error) {
 	if req.Body != "" {
 		body = bytes.NewBufferString(substitute(req.Body, req.Env))
 	}
+
+	tc := &traceCollector{}
+	ctx = httptrace.WithClientTrace(ctx, tc.trace())
 
 	httpReq, err := http.NewRequestWithContext(ctx, method, rawURL, body)
 	if err != nil {
@@ -140,7 +253,7 @@ func Send(ctx context.Context, req Request) (*Response, error) {
 	start := time.Now()
 	resp, err := c.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("send: %w", err)
+		return nil, fmt.Errorf("send: %w", &TransportError{Err: err})
 	}
 
 	if strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
@@ -150,13 +263,14 @@ func Send(ctx context.Context, req Request) (*Response, error) {
 			Headers:    resp.Header,
 			Stream:     resp.Body,
 			StartTime:  start,
+			Timing:     tc.finish(start, false),
 		}, nil
 	}
 
 	defer resp.Body.Close()
 	buf, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("read body: %w", err)
+		return nil, fmt.Errorf("read body: %w", &TransportError{Err: err})
 	}
 
 	return &Response{
@@ -166,6 +280,7 @@ func Send(ctx context.Context, req Request) (*Response, error) {
 		Body:       buf,
 		Elapsed:    time.Since(start),
 		StartTime:  start,
+		Timing:     tc.finish(start, true),
 	}, nil
 }
 

@@ -1,9 +1,12 @@
 package tui
 
 import (
+	"fmt"
 	"os/exec"
 	"runtime"
 	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func copyToClipboard(s string) error {
@@ -18,4 +21,13 @@ func copyToClipboard(s string) error {
 	}
 	cmd.Stdin = strings.NewReader(s)
 	return cmd.Run()
+}
+
+func copyCmd(content, name string) tea.Cmd {
+	return func() tea.Msg {
+		if err := copyToClipboard(content); err != nil {
+			return errMsg{fmt.Errorf("copy %s: %w", name, err)}
+		}
+		return codeCopiedMsg{name: name}
+	}
 }

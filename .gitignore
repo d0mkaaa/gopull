@@ -1,4 +1,4 @@
 bin/
-cmd/
 *.exe
 *.cast
+.claude/

@@ -12,7 +12,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/textinput"
@@ -20,6 +19,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/d0mkaaa/gopull/internal/client"
 	"github.com/d0mkaaa/gopull/internal/tests"
 )
 
@@ -43,6 +43,7 @@ type result struct {
 	status      string
 	code        int
 	elapsed     time.Duration
+	timing      *client.Timing
 	body        string
 	plainBody   string
 	rawHeaders  string
@@ -103,280 +104,251 @@ func newResponse(w, h int) ResponseModel {
 
 func (m ResponseModel) InVisualMode() bool { return m.visualMode }
 func (m ResponseModel) InTreeMode() bool   { return m.treeView && m.jsonTree != nil }
+func (m ResponseModel) TakesText() bool    { return m.searching }
 func (m ResponseModel) HasJSONTree() bool  { return m.jsonTree != nil }
 
 func (m ResponseModel) Update(msg tea.Msg) (ResponseModel, tea.Cmd) {
-	// Exit visual mode on esc - highest priority, even before focused check.
-	if km, ok := msg.(tea.KeyMsg); ok && m.visualMode && km.Type == tea.KeyEsc {
+	km, isKey := msg.(tea.KeyMsg)
+	switch {
+	case isKey && m.visualMode && km.Type == tea.KeyEsc:
 		m.visualMode = false
-		m = m.refreshViewport()
+		return m.refreshViewport(), nil
+	case m.searching:
+		return m.updateSearch(msg)
+	case !m.focused:
 		return m, nil
+	case isKey && m.tooLarge && m.tab == rtBody:
+		return m.updateTooLarge(km)
 	}
-
-	if m.searching {
-		if km, ok := msg.(tea.KeyMsg); ok {
-			switch km.Type {
-			case tea.KeyEsc:
-				m.searching = false
-				m.query = ""
-				m.searchInput.SetValue("")
-				m.matchPositions = nil
-				m.matchIndex = 0
-				m = m.refreshViewport()
-				return m, nil
-			case tea.KeyEnter:
-				m.searching = false
-				m.searchInput.Blur()
-				return m, nil
-			}
-		}
-		var cmd tea.Cmd
-		m.searchInput, cmd = m.searchInput.Update(msg)
-		q := m.searchInput.Value()
-		if q != m.query {
-			m.query = q
-			m = m.applySearch(q)
-		}
-		return m, cmd
-	}
-
-	if !m.focused {
-		return m, nil
-	}
-
-	if km, ok := msg.(tea.KeyMsg); ok {
-		// tooLarge mode: intercept all keys, offer limited actions.
-		if m.tooLarge && m.tab == rtBody {
-			switch {
-			case km.Type == tea.KeyEnter:
-				m.tooLarge = false
-				m = m.refreshViewport()
-			case km.String() == "t" && m.jsonTree != nil:
-				m.tooLarge = false
-				m.treeView = true
-				m = m.refreshViewportTree()
-			case km.String() == "s" && m.result != nil:
-				ct := m.result.contentType
-				body := m.result.plainBody
-				return m, func() tea.Msg { return saveResponseMsg{body: body, contentType: ct} }
-			case km.String() == "y" && m.result != nil:
-				copyToClipboard(m.result.plainBody)
-			}
-			return m, nil
-		}
-
-		switch {
-		case key.Matches(km, keys.Search):
-			if !m.visualMode && !m.treeView && m.tab != rtTests {
-				m.searching = true
-				m.searchInput.Focus()
-				return m, textinput.Blink
-			}
-			return m, nil
-
-		case km.Type == tea.KeyEsc && m.query != "":
-			m.query = ""
-			m.searchInput.SetValue("")
-			m.matchPositions = nil
-			m.matchIndex = 0
-			m = m.refreshViewport()
-			return m, nil
-
-		case km.String() == "t" && m.jsonTree != nil && m.tab == rtBody:
-			m.treeView = !m.treeView
-			if m.treeView {
-				m.visualMode = false
-			}
-			m = m.refreshViewport()
-			return m, nil
-
-		case km.Type == tea.KeySpace && m.treeView && m.jsonTree != nil:
-			m.jsonTree.toggle()
-			m = m.refreshViewportTree()
-			return m, nil
-
-		case km.String() == "c" && m.treeView && m.jsonTree != nil:
-			m.jsonTree.collapseAll()
-			m = m.refreshViewportTree()
-			return m, nil
-
-		case km.String() == "e" && m.treeView && m.jsonTree != nil:
-			m.jsonTree.expandAll()
-			m = m.refreshViewportTree()
-			return m, nil
-
-		case km.String() == "{" && m.treeView && m.jsonTree != nil:
-			m.jsonTree.jumpPrevSibling()
-			m = m.syncViewportToCursor()
-			return m, nil
-
-		case km.String() == "}" && m.treeView && m.jsonTree != nil:
-			m.jsonTree.jumpNextSibling()
-			m = m.syncViewportToCursor()
-			return m, nil
-
-		case km.String() == "v" && !m.treeView && (m.tab == rtBody || m.tab == rtHeaders):
-			m.visualMode = !m.visualMode
-			if m.visualMode {
-				m.visualAnchor = m.viewport.YOffset
-			}
-			m = m.refreshViewport()
-			return m, nil
-
-		case km.String() == "n" && len(m.matchPositions) > 0:
-			m.matchIndex = (m.matchIndex + 1) % len(m.matchPositions)
-			m.viewport.YOffset = m.matchPositions[m.matchIndex]
-			return m, nil
-
-		case km.String() == "N" && len(m.matchPositions) > 0:
-			m.matchIndex = (m.matchIndex + len(m.matchPositions) - 1) % len(m.matchPositions)
-			m.viewport.YOffset = m.matchPositions[m.matchIndex]
-			return m, nil
-
-		case km.String() == "j":
-			if m.treeView && m.jsonTree != nil {
-				m.jsonTree.moveCursor(1)
-				m = m.syncViewportToCursor()
-			} else {
-				m.viewport.ScrollDown(1)
-				if m.visualMode {
-					m = m.refreshViewportBody()
-				}
-			}
-			return m, nil
-
-		case km.String() == "k":
-			if m.treeView && m.jsonTree != nil {
-				m.jsonTree.moveCursor(-1)
-				m = m.syncViewportToCursor()
-			} else {
-				m.viewport.ScrollUp(1)
-				if m.visualMode {
-					m = m.refreshViewportBody()
-				}
-			}
-			return m, nil
-
-		case km.String() == "g":
-			if m.treeView && m.jsonTree != nil {
-				m.jsonTree.cursor = 0
-				m = m.syncViewportToCursor()
-			} else {
-				m.viewport.GotoTop()
-				if m.visualMode {
-					m = m.refreshViewportBody()
-				}
-			}
-			return m, nil
-
-		case km.String() == "G":
-			if m.treeView && m.jsonTree != nil {
-				m.jsonTree.cursor = len(m.jsonTree.flat) - 1
-				m = m.syncViewportToCursor()
-			} else {
-				m.viewport.GotoBottom()
-				if m.visualMode {
-					m = m.refreshViewportBody()
-				}
-			}
-			return m, nil
-
-		case km.Type == tea.KeyCtrlD:
-			if m.treeView && m.jsonTree != nil {
-				m.jsonTree.moveCursor(m.viewport.Height / 2)
-				m = m.syncViewportToCursor()
-			} else {
-				m.viewport.ScrollDown(m.viewport.Height / 2)
-				if m.visualMode {
-					m = m.refreshViewportBody()
-				}
-			}
-			return m, nil
-
-		case km.Type == tea.KeyCtrlU:
-			if m.treeView && m.jsonTree != nil {
-				m.jsonTree.moveCursor(-(m.viewport.Height / 2))
-				m = m.syncViewportToCursor()
-			} else {
-				m.viewport.ScrollUp(m.viewport.Height / 2)
-				if m.visualMode {
-					m = m.refreshViewportBody()
-				}
-			}
-			return m, nil
-
-		case km.String() == "D" && m.result != nil && !m.result.binary:
-			body := m.result.plainBody
-			return m, func() tea.Msg { return openDiffMsg{currentBody: body} }
-
-		case km.String() == "y" && m.result != nil:
-			var content string
-			if m.visualMode {
-				content = m.visualSelection()
-				m.visualMode = false
-				m = m.refreshViewport()
-			} else {
-				switch m.tab {
-				case rtPreview:
-					content = m.result.plainBody
-				case rtBody:
-					content = m.result.plainBody
-				case rtHeaders:
-					content = m.result.rawHeaders
-				}
-			}
-			if content != "" {
-				copyToClipboard(content)
-			}
-			return m, nil
-
-		case km.String() == "w" && m.result != nil && m.tab != rtTests:
-			var content string
-			switch m.tab {
-			case rtPreview:
-				content = m.result.plainBody
-			case rtBody:
-				content = m.result.plainBody
-			case rtHeaders:
-				content = m.result.rawHeaders
-			}
-			ct := m.result.contentType
-			if m.tab == rtHeaders {
-				ct = "text/plain"
-			}
-			return m, func() tea.Msg {
-				return saveResponseMsg{body: content, contentType: ct}
-			}
-
-		case key.Matches(km, keys.TabLeft):
-			if m.tab > rtPreview {
-				m.visualMode = false
-				m = m.setTab(m.tab - 1)
-			}
-			return m, nil
-
-		case key.Matches(km, keys.TabRight):
-			if m.tab < m.lastTab() {
-				m.visualMode = false
-				m = m.setTab(m.tab + 1)
-			}
-			return m, nil
-
-		case km.Type == tea.KeyTab:
-			return m, func() tea.Msg { return focusSidebarMsg{} }
-
-		case km.Type == tea.KeyShiftTab:
-			return m, func() tea.Msg { return focusEditorMsg{} }
+	if isKey {
+		if next, cmd, handled := m.handleKey(km); handled {
+			return next, cmd
 		}
 	}
-
 	var cmd tea.Cmd
 	m.viewport, cmd = m.viewport.Update(msg)
-	// Mouse scroll while in visual mode: re-render with updated selection.
 	if m.visualMode && m.tab == rtBody && m.result != nil {
 		m = m.refreshViewportBody()
 	}
 	return m, cmd
+}
+
+func (m ResponseModel) updateSearch(msg tea.Msg) (ResponseModel, tea.Cmd) {
+	if km, ok := msg.(tea.KeyMsg); ok {
+		switch km.Type {
+		case tea.KeyEsc:
+			m.searching = false
+			return m.clearSearch().refreshViewport(), nil
+		case tea.KeyEnter:
+			m.searching = false
+			m.searchInput.Blur()
+			return m, nil
+		}
+	}
+	var cmd tea.Cmd
+	m.searchInput, cmd = m.searchInput.Update(msg)
+	if q := m.searchInput.Value(); q != m.query {
+		m.query = q
+		m = m.applySearch(q)
+	}
+	return m, cmd
+}
+
+func (m ResponseModel) clearSearch() ResponseModel {
+	m.query = ""
+	m.searchInput.SetValue("")
+	m.matchPositions = nil
+	m.matchIndex = 0
+	return m
+}
+
+func (m ResponseModel) updateTooLarge(km tea.KeyMsg) (ResponseModel, tea.Cmd) {
+	switch {
+	case km.Type == tea.KeyEnter:
+		m.tooLarge = false
+		m = m.refreshViewport()
+	case km.String() == "t" && m.jsonTree != nil:
+		m.tooLarge = false
+		m.treeView = true
+		m = m.refreshViewportTree()
+	case km.String() == "s" && m.result != nil:
+		return m, saveResponseCmd(m.result.plainBody, m.result.contentType)
+	case km.String() == "y" && m.result != nil:
+		return m, copyCmd(m.result.plainBody, "response")
+	}
+	return m, nil
+}
+
+func (m ResponseModel) handleKey(km tea.KeyMsg) (ResponseModel, tea.Cmd, bool) {
+	if next, ok := m.handleTreeKey(km); ok {
+		return next, nil, true
+	}
+	if next, ok := m.navigate(km); ok {
+		return next, nil, true
+	}
+	switch {
+	case key.Matches(km, keys.Search):
+		if m.visualMode || m.treeView || m.tab == rtTests {
+			return m, nil, true
+		}
+		m.searching = true
+		m.searchInput.Focus()
+		return m, textinput.Blink, true
+
+	case km.Type == tea.KeyEsc && m.query != "":
+		return m.clearSearch().refreshViewport(), nil, true
+
+	case km.String() == "t" && m.jsonTree != nil && m.tab == rtBody:
+		m.treeView = !m.treeView
+		if m.treeView {
+			m.visualMode = false
+		}
+		return m.refreshViewport(), nil, true
+
+	case km.String() == "v" && !m.treeView && (m.tab == rtBody || m.tab == rtHeaders):
+		m.visualMode = !m.visualMode
+		if m.visualMode {
+			m.visualAnchor = m.viewport.YOffset
+		}
+		return m.refreshViewport(), nil, true
+
+	case (km.String() == "n" || km.String() == "N") && len(m.matchPositions) > 0:
+		step := 1
+		if km.String() == "N" {
+			step = len(m.matchPositions) - 1
+		}
+		m.matchIndex = (m.matchIndex + step) % len(m.matchPositions)
+		m.viewport.YOffset = m.matchPositions[m.matchIndex]
+		return m, nil, true
+
+	case km.String() == "D" && m.result != nil && !m.result.binary:
+		body := m.result.plainBody
+		return m, func() tea.Msg { return openDiffMsg{currentBody: body} }, true
+
+	case km.String() == "y" && m.result != nil:
+		content := m.tabContent()
+		if m.visualMode {
+			content = m.visualSelection()
+			m.visualMode = false
+			m = m.refreshViewport()
+		}
+		if content == "" {
+			return m, nil, true
+		}
+		return m, copyCmd(content, "response"), true
+
+	case km.String() == "w" && m.result != nil && m.tab != rtTests:
+		ct := m.result.contentType
+		if m.tab == rtHeaders {
+			ct = "text/plain"
+		}
+		return m, saveResponseCmd(m.tabContent(), ct), true
+
+	case key.Matches(km, keys.TabLeft):
+		if m.tab > rtPreview {
+			m.visualMode = false
+			m = m.setTab(m.tab - 1)
+		}
+		return m, nil, true
+
+	case key.Matches(km, keys.TabRight):
+		if m.tab < m.lastTab() {
+			m.visualMode = false
+			m = m.setTab(m.tab + 1)
+		}
+		return m, nil, true
+
+	case km.Type == tea.KeyTab:
+		return m, func() tea.Msg { return focusSidebarMsg{} }, true
+
+	case km.Type == tea.KeyShiftTab:
+		return m, func() tea.Msg { return focusEditorMsg{} }, true
+	}
+	return m, nil, false
+}
+
+func (m ResponseModel) handleTreeKey(km tea.KeyMsg) (ResponseModel, bool) {
+	if !m.treeView || m.jsonTree == nil {
+		return m, false
+	}
+	switch {
+	case km.Type == tea.KeySpace:
+		m.jsonTree.toggle()
+	case km.String() == "c":
+		m.jsonTree.collapseAll()
+	case km.String() == "e":
+		m.jsonTree.expandAll()
+	case km.String() == "{":
+		m.jsonTree.jumpPrevSibling()
+		return m.syncViewportToCursor(), true
+	case km.String() == "}":
+		m.jsonTree.jumpNextSibling()
+		return m.syncViewportToCursor(), true
+	default:
+		return m, false
+	}
+	return m.refreshViewportTree(), true
+}
+
+func (m ResponseModel) navigate(km tea.KeyMsg) (ResponseModel, bool) {
+	half := m.viewport.Height / 2
+	var delta int
+	var top, bottom bool
+	switch {
+	case km.String() == "j":
+		delta = 1
+	case km.String() == "k":
+		delta = -1
+	case km.Type == tea.KeyCtrlD:
+		delta = half
+	case km.Type == tea.KeyCtrlU:
+		delta = -half
+	case km.String() == "g":
+		top = true
+	case km.String() == "G":
+		bottom = true
+	default:
+		return m, false
+	}
+	if m.treeView && m.jsonTree != nil {
+		switch {
+		case top:
+			m.jsonTree.cursor = 0
+		case bottom:
+			m.jsonTree.cursor = len(m.jsonTree.flat) - 1
+		default:
+			m.jsonTree.moveCursor(delta)
+		}
+		return m.syncViewportToCursor(), true
+	}
+	switch {
+	case top:
+		m.viewport.GotoTop()
+	case bottom:
+		m.viewport.GotoBottom()
+	case delta >= 0:
+		m.viewport.ScrollDown(delta)
+	default:
+		m.viewport.ScrollUp(-delta)
+	}
+	if m.visualMode {
+		m = m.refreshViewportBody()
+	}
+	return m, true
+}
+
+func (m ResponseModel) tabContent() string {
+	switch m.tab {
+	case rtPreview, rtBody:
+		return m.result.plainBody
+	case rtHeaders:
+		return m.result.rawHeaders
+	}
+	return ""
+}
+
+func saveResponseCmd(body, contentType string) tea.Cmd {
+	return func() tea.Msg { return saveResponseMsg{body: body, contentType: contentType} }
 }
 
 func (m ResponseModel) setTab(t respTab) ResponseModel {
@@ -408,7 +380,7 @@ func (m ResponseModel) View() string {
 	case m.streaming:
 		statusLine = statusOK.Render(m.streamStatus) + hint.Render(fmt.Sprintf("  streaming  %d lines", len(m.streamLines)))
 	case m.loading:
-		statusLine = hint.Render("sending...")
+		statusLine = hint.Render("sending...  esc to cancel")
 	case m.err != nil:
 		statusLine = statusErr.Render("error  ") + hint.Render(m.err.Error())
 	case m.result != nil:
@@ -558,7 +530,7 @@ func (m ResponseModel) AppendStreamLine(line string) ResponseModel {
 }
 
 func (m ResponseModel) FinalizeStream(elapsed time.Duration, body []byte, ct string) ResponseModel {
-	r := buildResult(body, m.streamHdrs, m.streamStatus, m.streamCode, elapsed)
+	r := buildResult(body, m.streamHdrs, m.streamStatus, m.streamCode, elapsed, nil)
 	m.streaming = false
 	return m.SetResult(r)
 }
@@ -697,6 +669,11 @@ func (m ResponseModel) previewLines(plain bool) []string {
 		rows = append(rows, line("set-cookie", fmt.Sprintf("%d", n)))
 	}
 	rows = append(rows, "")
+
+	if tl := timingLines(r.timing, width, plain); len(tl) > 0 {
+		rows = append(rows, tl...)
+		rows = append(rows, "")
+	}
 
 	if r.binary {
 		rows = append(rows,
@@ -857,6 +834,76 @@ func textPreviewLines(body string, width int, plain bool) []string {
 		rows = append(rows, previewText(line, width, plain))
 	}
 	return rows
+}
+
+// timingLines renders a sequential waterfall of request phases. TTFB spans
+// DNS+connect+TLS plus server wait, so we derive a "wait" segment and lay the
+// phases end to end; their bars sum to total.
+func timingLines(t *client.Timing, width int, plain bool) []string {
+	if t == nil || t.Total <= 0 {
+		return nil
+	}
+
+	wait := t.TTFB - t.Redirect - t.DNS - t.Connect - t.TLS
+	if wait < 0 {
+		wait = 0
+	}
+
+	type phase struct {
+		label string
+		d     time.Duration
+	}
+	phases := []phase{
+		{"redirect", t.Redirect},
+		{"dns", t.DNS},
+		{"connect", t.Connect},
+		{"tls", t.TLS},
+		{"wait", wait},
+		{"download", t.Download},
+	}
+
+	barW := 28
+	if width < 64 {
+		barW = max(8, width-34)
+	}
+
+	rows := []string{previewTitle("timing", plain)}
+	if t.Reused {
+		rows = append(rows, previewText("  reused connection (keep-alive)", width, plain))
+	}
+	for _, p := range phases {
+		if p.d <= 0 {
+			continue
+		}
+		rows = append(rows, timingBar(p.label, p.d, t.Total, barW, plain))
+	}
+	rows = append(rows, timingBar("total", t.Total, 0, barW, plain))
+	return rows
+}
+
+func timingBar(label string, d, total time.Duration, barW int, plain bool) string {
+	dur := d.Round(time.Millisecond).String()
+	if d > 0 && d < time.Millisecond {
+		dur = "<1ms"
+	}
+	left := fmt.Sprintf("%-9s %8s", clipText(label, 9), dur)
+
+	if total <= 0 || barW <= 0 {
+		if plain {
+			return "  " + left
+		}
+		return "  " + hint.Render(left)
+	}
+
+	n := int(float64(d) / float64(total) * float64(barW))
+	if n < 1 && d > 0 {
+		n = 1
+	}
+	bar := strings.Repeat("█", n)
+	if plain {
+		return "  " + left + "  " + bar
+	}
+	return "  " + hint.Render(left) + "  " + themed(lipgloss.NewStyle().Foreground(colorAccent)).Render(bar)
 }
 
 func previewTitle(s string, plain bool) string {
@@ -1242,7 +1289,7 @@ func (m ResponseModel) refreshViewportNoSearch() ResponseModel {
 	return m
 }
 
-func buildResult(body []byte, hdrs http.Header, status string, code int, elapsed time.Duration) *result {
+func buildResult(body []byte, hdrs http.Header, status string, code int, elapsed time.Duration, timing *client.Timing) *result {
 	ct := hdrs.Get("Content-Type")
 	if idx := strings.Index(ct, ";"); idx != -1 {
 		ct = strings.TrimSpace(ct[:idx])
@@ -1253,6 +1300,7 @@ func buildResult(body []byte, hdrs http.Header, status string, code int, elapsed
 			status:      status,
 			code:        code,
 			elapsed:     elapsed,
+			timing:      timing,
 			rawHeaders:  formatHeaders(hdrs),
 			contentType: ct,
 			size:        len(body),
@@ -1275,6 +1323,7 @@ func buildResult(body []byte, hdrs http.Header, status string, code int, elapsed
 		status:      status,
 		code:        code,
 		elapsed:     elapsed,
+		timing:      timing,
 		body:        highlighted,
 		plainBody:   plain,
 		rawHeaders:  formatHeaders(hdrs),
@@ -1364,31 +1413,56 @@ func wrapText(s string, width int) string {
 	lines := strings.Split(s, "\n")
 	out := make([]string, 0, len(lines))
 	for _, line := range lines {
-		if utf8.RuneCountInString(line) <= width {
-			out = append(out, line)
-			continue
-		}
-		var cur strings.Builder
-		for _, word := range strings.Fields(line) {
-			wl := utf8.RuneCountInString(word)
-			cl := utf8.RuneCountInString(cur.String())
-			switch {
-			case cl == 0:
-				cur.WriteString(word)
-			case cl+1+wl <= width:
-				cur.WriteByte(' ')
-				cur.WriteString(word)
-			default:
-				out = append(out, cur.String())
-				cur.Reset()
-				cur.WriteString(word)
-			}
-		}
-		if cur.Len() > 0 {
-			out = append(out, cur.String())
-		}
+		out = append(out, wrapLine(line, width)...)
 	}
 	return strings.Join(out, "\n")
+}
+
+func wrapLine(line string, width int) []string {
+	if lipgloss.Width(line) <= width {
+		return []string{line}
+	}
+	start, indent := leadingIndent(line)
+	cont := ""
+	if indent < width/2 {
+		cont = strings.Repeat(" ", indent)
+	}
+	var out []string
+	cur, curW, empty := line[:start], indent, true
+	for _, word := range strings.Fields(line[start:]) {
+		ww := lipgloss.Width(word)
+		if !empty && curW+1+ww > width {
+			out = append(out, cur)
+			cur, curW, empty = cont, len(cont), true
+		}
+		if !empty {
+			cur += " "
+			curW++
+		}
+		cur += word
+		curW += ww
+		empty = false
+	}
+	return append(out, cur)
+}
+
+func leadingIndent(line string) (int, int) {
+	visible := 0
+	for i := 0; i < len(line); i++ {
+		switch {
+		case line[i] == 0x1b && i+1 < len(line) && line[i+1] == '[':
+			j := i + 2
+			for j < len(line) && (line[j] < 0x40 || line[j] > 0x7e) {
+				j++
+			}
+			i = j
+		case line[i] == ' ':
+			visible++
+		default:
+			return i, visible
+		}
+	}
+	return len(line), visible
 }
 
 func wrapHeaderText(s string, width int) string {

@@ -35,7 +35,7 @@ func viewWelcome(step, w, h int) string {
 	body := content + "\n\n" + hintStr
 
 	box := paneActive.
-		Width(w - 20).
+		Width(w-20).
 		Padding(2, 4).
 		Render(body)
 

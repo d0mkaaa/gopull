@@ -7,10 +7,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/d0mkaaa/gopull/internal/store"
 )
 
 type settingsFocus int
@@ -45,8 +48,8 @@ var editorFieldPlaceholders = [numEditorFields]string{
 }
 
 type themeEditorModel struct {
-	inputs       [numEditorFields]textinput.Model
-	focus        int
+	inputs        [numEditorFields]textinput.Model
+	focus         int
 	searchMatchBg lipgloss.Color
 	searchMatchFg lipgloss.Color
 	badgeFg       lipgloss.Color
@@ -497,4 +500,88 @@ func saveCustomThemeFileCmd(configDir string, tj themeJSON) tea.Cmd {
 
 		return customThemeSavedMsg{themeID: t.name, theme: t}
 	}
+}
+
+func (m Model) updateSettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if msg.Type == tea.KeyEsc || key.Matches(msg, keys.Settings) {
+		if m.settings.InThemeEditor() {
+			// Esc from theme editor goes back to the theme list, not out.
+			m.settings = m.settings.ExitThemeEditor()
+			return m, nil
+		}
+		m.overlay = overlayNone
+		secs := m.settings.TimeoutValue()
+		maxDisplayBytes := m.settings.MaxDisplayBytesValue()
+		m.timeout = time.Duration(secs) * time.Second
+		m.maxDisplayBytes = maxDisplayBytes
+		return m, saveSettingsCmd(m.store, m.theme, secs, maxDisplayBytes)
+	}
+	var cmd tea.Cmd
+	m.settings, cmd = m.settings.Update(msg)
+	return m, cmd
+}
+
+func saveThemeCmd(st *store.Store, theme string) tea.Cmd {
+	return func() tea.Msg {
+		cfg, _ := st.LoadConfig()
+		if cfg == nil {
+			cfg = &store.Config{TimeoutSecs: 30}
+		}
+		cfg.Theme = theme
+		_ = st.SaveConfig(cfg)
+		return nil
+	}
+}
+
+func saveSettingsCmd(st *store.Store, theme string, timeoutSecs, maxDisplayBytes int) tea.Cmd {
+	return func() tea.Msg {
+		cfg, _ := st.LoadConfig()
+		if cfg == nil {
+			cfg = &store.Config{}
+		}
+		cfg.Theme = theme
+		cfg.TimeoutSecs = timeoutSecs
+		cfg.MaxDisplayBytes = maxDisplayBytes
+		_ = st.SaveConfig(cfg)
+		return nil
+	}
+}
+
+func (m Model) refreshTheme() Model {
+	m.editor = m.editor.RefreshTheme()
+	m.sidebar = m.sidebar.RefreshTheme()
+	m.response = m.response.RefreshTheme()
+	m.spin.Style = lipgloss.NewStyle().Foreground(colorAccent)
+	return m
+}
+
+func (m Model) redrawCmd() tea.Cmd {
+	w, h := m.width, m.height
+	return tea.Sequence(tea.ClearScreen, func() tea.Msg { return tea.WindowSizeMsg{Width: w, Height: h} })
+}
+
+func (m Model) onThemeApplied(msg themeAppliedMsg) (tea.Model, tea.Cmd) {
+	m.theme = msg.theme
+	m = m.refreshTheme()
+	return m, tea.Batch(saveThemeCmd(m.store, m.theme), m.redrawCmd())
+}
+
+func (m Model) onCustomThemeSaved(msg customThemeSavedMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		return m.withStatus("theme save failed: " + msg.err.Error())
+	}
+	themeRegistry[msg.themeID] = msg.theme
+	applyTheme(msg.theme)
+	m.theme = msg.themeID
+	m = m.refreshTheme()
+	m.settings = m.settings.ExitThemeEditor()
+	m.settings.themes = AllThemeOptions()
+	for i, t := range m.settings.themes {
+		if t.id == msg.themeID {
+			m.settings.themeIdx = i
+			break
+		}
+	}
+	m.status = "theme saved: " + msg.themeID
+	return m, tea.Batch(saveThemeCmd(m.store, m.theme), clearStatusCmd(), m.redrawCmd())
 }

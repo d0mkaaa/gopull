@@ -26,6 +26,7 @@ type collectionsUpdatedMsg struct {
 }
 
 type responseMsg struct {
+	seq        int
 	r          *result
 	rawBody    []byte
 	err        error
@@ -58,8 +59,9 @@ type fileWrittenMsg struct {
 }
 
 type importDoneMsg struct {
-	col *store.Collection
-	err error
+	col  *store.Collection
+	cols []*store.Collection
+	err  error
 }
 
 type exportDoneMsg struct {
@@ -72,6 +74,7 @@ type themeAppliedMsg struct {
 }
 
 type streamReadyMsg struct {
+	seq        int
 	stream     io.ReadCloser
 	start      time.Time
 	statusCode int
@@ -80,11 +83,13 @@ type streamReadyMsg struct {
 }
 
 type streamLineMsg struct {
+	seq  int
 	line string
 	next tea.Cmd
 }
 
 type streamDoneMsg struct {
+	seq     int
 	elapsed time.Duration
 	code    int
 	status  string
@@ -133,8 +138,6 @@ type runnerResultMsg struct {
 	result runnerResult
 }
 
-type runnerDoneMsg struct{}
-
 type pluginsLoadedMsg struct {
 	runner   *plugins.Runner
 	disabled map[string]bool
@@ -147,12 +150,14 @@ type pluginsUpdatedMsg struct {
 	err      error
 }
 
+type externalEditorReadyMsg struct{ path string }
+
 type externalEditorDoneMsg struct {
-	tmpFile string
-	err     error
+	body string
+	err  error
 }
 
-type curlCopiedMsg struct{}
+type codeCopiedMsg struct{ name string }
 
 type renameCollectionMsg struct {
 	collID string

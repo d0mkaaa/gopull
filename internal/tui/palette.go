@@ -34,11 +34,15 @@ var staticActions = []paletteItem{
 	{label: "Environment Picker", detail: "ctrl+e", action: "env"},
 	{label: "History Browser", detail: "alt+h", action: "history"},
 	{label: "Plugin Manager", detail: "alt+l", action: "plugins"},
-	{label: "Import Collection", detail: "ctrl+i  (.json or .http)", action: "import"},
+	{label: "Import Collection", detail: "alt+i  (.json or .http)", action: "import"},
 	{label: "Export Collection", detail: "ctrl+x  Postman JSON", action: "export"},
 	{label: "Export as .http", detail: "VS Code REST Client format", action: "export_http"},
 	{label: "Export as gopull files", detail: "plain text directory", action: "export_plain"},
 	{label: "Copy Request as curl", detail: "alt+c", action: "curl_export"},
+	{label: "Copy Request as HTTPie", detail: "shell", action: "codegen:httpie"},
+	{label: "Copy Request as JavaScript", detail: "fetch", action: "codegen:javascript"},
+	{label: "Copy Request as Python", detail: "requests", action: "codegen:python"},
+	{label: "Copy Request as Go", detail: "net/http", action: "codegen:go"},
 	{label: "Open Body in Editor", detail: "alt+e", action: "external_editor"},
 	{label: "Quit", detail: "alt+q", action: "quit"},
 }
@@ -171,4 +175,14 @@ func (m PaletteModel) View() string {
 		"",
 		hint.Render("  up/down navigate   enter run   esc close"),
 	)
+}
+
+func (m Model) updatePalette(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if msg.Type == tea.KeyEsc {
+		m.overlay = overlayNone
+		return m, nil
+	}
+	var cmd tea.Cmd
+	m.palette, cmd = m.palette.Update(msg)
+	return m, cmd
 }

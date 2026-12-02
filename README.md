@@ -44,6 +44,9 @@ go build -o gopull .
 - **Environments** - create, edit, select, and delete named variable sets with `{{VAR}}` substitution
 - **History** - browse the last 500 requests, replay them, save them, or diff responses
 - **Streaming** - SSE responses arrive live line by line
+- **Timing breakdown** - response preview shows a DNS / connect / TLS / wait / download waterfall
+- **Cancellable** - `esc` aborts an in-flight request or stops a live stream
+- **Copy as code** - export the current request as curl, HTTPie, JavaScript, Python, or Go
 - **Themes** - dark, light, nord, gruvbox - or create your own in JSON
 - **Curl import** - paste a curl command into the URL field and press tab
 - **Import/export** - Postman collections, `.http` files (VS Code REST Client), OpenAPI v2/v3
@@ -86,6 +89,8 @@ Useful CLI flags:
 --tags smoke              include only matching request tags
 --exclude-tags slow       skip matching request tags
 --iteration-count 3       run selected requests multiple times
+--retry 2                 retry GET, HEAD, OPTIONS, PUT and DELETE on network errors and 5xx
+--retry-delay 500         milliseconds to wait between retries
 --report text|json|junit  choose output format
 --offline                 print built requests without sending
 ```
@@ -164,7 +169,7 @@ set TOKEN = $.data.access_token
 
 ### Import
 
-`ctrl+i` accepts:
+`alt+i` accepts:
 - Postman collection JSON
 - `.http` / `.rest` files (VS Code REST Client format)
 - OpenAPI v2 (Swagger) or v3 JSON files
@@ -216,12 +221,13 @@ gopull lint ./my-api --format json
 | `ctrl+e` | Environment manager |
 | `alt+h` | History browser |
 | `alt+l` | Plugin manager |
-| `ctrl+i` | Import collection |
+| `alt+i` | Import collection |
 | `ctrl+x` | Export collection (Postman JSON) |
 | `alt+j` | Format JSON body |
 | `alt+m` | Toggle body mode |
 | `alt+/` | Complete current editor field |
 | `alt+c` | Copy request as curl |
+| `alt+p` then "Copy Request as" | Copy request as HTTPie / JavaScript / Python / Go |
 | `alt+e` | Open body in external editor |
 | `[` / `]` | Switch editor tabs |
 | `tab` / `shift+tab` | Move focus between panels |

@@ -12,7 +12,7 @@ import (
 	"github.com/d0mkaaa/gopull/internal/tui"
 )
 
-const version = "0.6.0"
+const version = "0.7.0"
 
 func main() {
 	if len(os.Args) > 1 {

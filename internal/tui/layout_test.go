@@ -29,7 +29,7 @@ func TestViewFitsTerminalBounds(t *testing.T) {
 			m := New(st, "test")
 			m.width = tc.w
 			m.height = tc.h
-			m.welcomeVisible = false
+			m.overlay = overlayNone
 			m.theme = "paper"
 			applyTheme(themeRegistry[m.theme])
 			m.relayout()
@@ -76,9 +76,9 @@ func assertMainPanesHaveEqualHeight(t *testing.T, m Model) {
 		name string
 		view string
 	}{
-		{"sidebar", m.paneFrameStyle(pane, m.sidebarPaneWidth()).Render(m.sidebar.View())},
-		{"editor", m.paneFrameStyle(pane, m.editorPaneWidth()).Render(m.editor.View())},
-		{"response", m.paneFrameStyle(pane, m.responsePaneWidth()).Render(m.response.View())},
+		{"sidebar", m.renderPane(pane, m.sidebarPaneWidth(), m.sidebar.View())},
+		{"editor", m.renderPane(pane, m.editorPaneWidth(), m.editor.View())},
+		{"response", m.renderPane(pane, m.responsePaneWidth(), m.response.View())},
 	}
 	for _, p := range panes {
 		if got := lipgloss.Height(p.view); got != want {

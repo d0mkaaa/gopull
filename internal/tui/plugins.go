@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/d0mkaaa/gopull/internal/plugins"
+	"github.com/d0mkaaa/gopull/internal/store"
 )
 
 type PluginManagerModel struct {
@@ -95,4 +97,94 @@ func valueOr(v, fallback string) string {
 		return fallback
 	}
 	return v
+}
+
+func (m Model) updatePlugins(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.overlay = overlayNone
+		return m, nil
+	case "r":
+		return m, reloadPluginsCmd(filepath.Join(m.configDir, "plugins"), m.disabledPlugins, "plugins reloaded")
+	case " ":
+		info, ok := m.pluginManager.Selected()
+		if !ok {
+			return m, nil
+		}
+		disabled := cloneDisabledPlugins(m.disabledPlugins)
+		key := filepath.Base(info.Path)
+		if info.Enabled {
+			disabled[key] = true
+		} else {
+			delete(disabled, key)
+		}
+		return m, savePluginStateCmd(m.store, filepath.Join(m.configDir, "plugins"), disabled)
+	}
+	var cmd tea.Cmd
+	m.pluginManager, cmd = m.pluginManager.Update(msg)
+	return m, cmd
+}
+
+func cloneDisabledPlugins(in map[string]bool) map[string]bool {
+	out := map[string]bool{}
+	for k, v := range in {
+		if v {
+			out[k] = true
+		}
+	}
+	return out
+}
+
+func loadPluginsCmd(st *store.Store, dir string) tea.Cmd {
+	return func() tea.Msg {
+		disabled, _ := st.LoadDisabledPlugins()
+		return pluginsLoadedMsg{runner: plugins.LoadWithDisabled(dir, disabled), disabled: disabled}
+	}
+}
+
+func reloadPluginsCmd(dir string, disabled map[string]bool, status string) tea.Cmd {
+	return func() tea.Msg {
+		return pluginsUpdatedMsg{
+			runner:   plugins.LoadWithDisabled(dir, disabled),
+			disabled: disabled,
+			status:   status,
+		}
+	}
+}
+
+func savePluginStateCmd(st *store.Store, dir string, disabled map[string]bool) tea.Cmd {
+	return func() tea.Msg {
+		if err := st.SaveDisabledPlugins(disabled); err != nil {
+			return pluginsUpdatedMsg{err: err}
+		}
+		return pluginsUpdatedMsg{
+			runner:   plugins.LoadWithDisabled(dir, disabled),
+			disabled: disabled,
+			status:   "plugin state saved",
+		}
+	}
+}
+
+func (m Model) onPluginsLoaded(msg pluginsLoadedMsg) (tea.Model, tea.Cmd) {
+	m = m.setPlugins(msg.runner, msg.disabled)
+	if n := msg.runner.Count(); n > 0 {
+		m.pluginInfo = fmt.Sprintf("%d plugin(s) loaded", n)
+	}
+	return m, nil
+}
+
+func (m Model) onPluginsUpdated(msg pluginsUpdatedMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		return m.withStatus("plugins failed: " + msg.err.Error())
+	}
+	m = m.setPlugins(msg.runner, msg.disabled)
+	m.status = msg.status
+	return m, clearStatusCmd()
+}
+
+func (m Model) setPlugins(runner *plugins.Runner, disabled map[string]bool) Model {
+	m.plugins = runner
+	m.disabledPlugins = disabled
+	m.pluginManager = newPluginManager(runner.Infos()).SetSize(m.overlayContentWidth(96), m.contentHeight())
+	return m
 }

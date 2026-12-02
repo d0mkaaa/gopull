@@ -308,3 +308,102 @@ func deleteEnvironmentCmd(st *store.Store, envID, activeEnvID string) tea.Cmd {
 func envListFiltering(l list.Model) bool {
 	return l.FilterState() == list.Filtering
 }
+
+type envItem struct{ e *store.Environment }
+
+func (i envItem) Title() string { return i.e.Name }
+
+func (i envItem) Description() string { return envSummary(i.e) }
+
+func (i envItem) FilterValue() string { return i.e.Name }
+
+func (m Model) updateEnvPicker(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.envEditing {
+		return m.updateEnvEditor(msg)
+	}
+	switch msg.Type {
+	case tea.KeyEsc:
+		m.pendingEnvDeleteID = ""
+		m.overlay = overlayNone
+		return m, nil
+	case tea.KeyEnter:
+		if e := selectedEnv(m); e != nil {
+			m = m.applyEnv(e)
+		}
+		m.pendingEnvDeleteID = ""
+		m.overlay = overlayNone
+		return m, nil
+	case tea.KeyRunes:
+		if envListFiltering(m.envPicker) {
+			break
+		}
+		switch msg.String() {
+		case "n":
+			return m.startEnvEdit(nil)
+		case "e":
+			if e := selectedEnv(m); e != nil {
+				return m.startEnvEdit(e)
+			}
+			return m, nil
+		case "d":
+			e := selectedEnv(m)
+			if e == nil {
+				return m, nil
+			}
+			m.pendingEnvDeleteID = ""
+			return m, deleteEnvironmentCmd(m.store, e.ID, m.activeEnvID)
+		default:
+			m.pendingEnvDeleteID = ""
+		}
+	}
+	var cmd tea.Cmd
+	m.envPicker, cmd = m.envPicker.Update(msg)
+	return m, cmd
+}
+
+func (m *Model) refreshEnvPicker() {
+	items := make([]list.Item, len(m.environments))
+	for i, e := range m.environments {
+		items[i] = envItem{e}
+	}
+	m.envPicker.SetItems(items)
+}
+
+func (m Model) applyEnv(e *store.Environment) Model {
+	m.activeEnvID = e.ID
+	m.activeEnvName = e.Name
+	resolved := store.ResolveEnvironment(e)
+	m.envVars = resolved.Values
+	m.envSecrets = resolved.SecretKeys
+	m.editor = m.editor.SetEnvVars(m.envVars)
+	return m
+}
+
+func (m Model) onEnvironmentsUpdated(msg environmentsUpdatedMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		return m.withStatus("environment failed: " + msg.err.Error())
+	}
+	m.environments = msg.envs
+	m.refreshEnvPicker()
+	m.pendingEnvDeleteID = ""
+	if msg.activeEnvID == "" {
+		m.activeEnvID = ""
+		m.activeEnvName = ""
+		m.envVars = nil
+		m.envSecrets = nil
+		m.editor = m.editor.SetEnvVars(nil)
+	} else if e := findEnv(msg.envs, msg.activeEnvID); e != nil {
+		m = m.applyEnv(e)
+	}
+	m.status = msg.status
+	return m, clearStatusCmd()
+}
+
+func findEnv(envs []*store.Environment, id string) *store.Environment {
+	for _, e := range envs {
+		if e.ID == id {
+			return e
+		}
+	}
+	return nil
+}

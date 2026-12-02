@@ -192,26 +192,26 @@ func checkVarRefs(name string, r *store.Request, known map[string]bool) []Findin
 
 // secretHeaderNames are header keys whose values should never be hardcoded.
 var secretHeaderNames = map[string]bool{
-	"authorization":   true,
-	"x-api-key":       true,
-	"api-key":         true,
-	"x-auth-token":    true,
-	"x-api-token":     true,
-	"x-access-token":  true,
-	"x-secret-key":    true,
+	"authorization":       true,
+	"x-api-key":           true,
+	"api-key":             true,
+	"x-auth-token":        true,
+	"x-api-token":         true,
+	"x-access-token":      true,
+	"x-secret-key":        true,
 	"proxy-authorization": true,
 }
 
 // secretParamNames are URL query/path param names whose values look like secrets.
 var secretParamNames = map[string]bool{
-	"api_key":   true,
-	"apikey":    true,
-	"api-key":   true,
-	"token":     true,
-	"secret":    true,
-	"password":  true,
-	"passwd":    true,
-	"auth":      true,
+	"api_key":      true,
+	"apikey":       true,
+	"api-key":      true,
+	"token":        true,
+	"secret":       true,
+	"password":     true,
+	"passwd":       true,
+	"auth":         true,
 	"access_token": true,
 }
 

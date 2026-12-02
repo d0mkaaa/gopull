@@ -145,7 +145,7 @@ func TestEnvPickerDeleteActionRemovesEnvironment(t *testing.T) {
 	m := New(st, "test")
 	m.environments = []*store.Environment{env}
 	m.refreshEnvPicker()
-	m.envPickerVisible = true
+	m.overlay = overlayEnv
 
 	_, cmd := m.updateEnvPicker(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
 	if cmd == nil {

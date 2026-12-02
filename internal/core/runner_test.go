@@ -1,6 +1,9 @@
 package core
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -97,6 +100,92 @@ func TestBuildClientRequestSubstitutesParamsBeforeEscaping(t *testing.T) {
 	}
 	if got.URL != "https://example.com/users/a%20b?q=one+two" {
 		t.Fatalf("url: got %q", got.URL)
+	}
+}
+
+func TestRunRequestSubstitutesBaseURLWhenQueryParamsAreSet(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.RequestURI()
+	}))
+	defer srv.Close()
+
+	req := store.Request{
+		Method: "GET",
+		URL:    "{{BASE_URL}}/users?token={{TOKEN}}",
+		Query:  []store.Param{{Key: "page", Value: "2", Enabled: true}},
+	}
+	env := Env{Values: map[string]string{"BASE_URL": srv.URL, "TOKEN": "abc"}}
+	if _, err := RunRequest(context.Background(), req, env, RunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if got != "/users?page=2&token=abc" {
+		t.Fatalf("server saw %q", got)
+	}
+}
+
+func TestResolveURLLeavesIPv6BaseURLVariablesForTheClient(t *testing.T) {
+	req := store.Request{
+		URL:  "{{BASE}}/users/:id",
+		Path: []store.Param{{Key: "id", Value: "7", Enabled: true}},
+	}
+	got := ResolveURL(req, map[string]string{"BASE": "http://[::1]:8080"})
+	if got != "{{BASE}}/users/7" {
+		t.Fatalf("url: got %q", got)
+	}
+}
+
+func TestResolveURLKeepsTableParamsWhenTheURLQueryIsMalformed(t *testing.T) {
+	req := store.Request{
+		URL:   "https://example.com/a?q=100%",
+		Query: []store.Param{{Key: "page", Value: "2", Enabled: true}},
+	}
+	if got := ResolveURL(req, nil); got != "https://example.com/a?q=100%&page=2" {
+		t.Fatalf("url: got %q", got)
+	}
+}
+
+func TestResolveURLKeepsQueryPlaceholdersReadable(t *testing.T) {
+	req := store.Request{
+		URL:   "{{BASE}}/a?token={{T}}",
+		Query: []store.Param{{Key: "k", Value: "{{KEY}} two", Enabled: true}},
+	}
+	if got := ResolveURL(req, nil); got != "{{BASE}}/a?k={{KEY}}+two&token={{T}}" {
+		t.Fatalf("url: got %q", got)
+	}
+}
+
+func TestResolveURLWithoutEnvironmentLeavesPlaceholdersReadable(t *testing.T) {
+	req := store.Request{
+		URL:   "{{BASE_URL}}/users/:id",
+		Path:  []store.Param{{Key: "id", Value: "{{USER_ID}}", Enabled: true}},
+		Query: []store.Param{{Key: "page", Value: "2", Enabled: true}},
+	}
+	if got := ResolveURL(req, nil); got != "{{BASE_URL}}/users/{{USER_ID}}?page=2" {
+		t.Fatalf("url: got %q", got)
+	}
+}
+
+func TestResolveURLMatchesWholePathParamNames(t *testing.T) {
+	req := store.Request{
+		URL: "https://example.com/users/:idType/:id",
+		Path: []store.Param{
+			{Key: "id", Value: "7", Enabled: true},
+			{Key: "idType", Value: "staff", Enabled: true},
+		},
+	}
+	if got := ResolveURL(req, nil); got != "https://example.com/users/staff/7" {
+		t.Fatalf("url: got %q", got)
+	}
+}
+
+func TestResolveURLKeepsFragmentAfterQuery(t *testing.T) {
+	req := store.Request{
+		URL:   "https://example.com/docs?keep=1#intro",
+		Query: []store.Param{{Key: "page", Value: "2", Enabled: true}},
+	}
+	if got := ResolveURL(req, nil); got != "https://example.com/docs?keep=1&page=2#intro" {
+		t.Fatalf("url: got %q", got)
 	}
 }
 

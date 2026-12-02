@@ -58,6 +58,63 @@ func TestClientSendsGET(t *testing.T) {
 	}
 }
 
+func TestClientCapturesTiming(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(15 * time.Millisecond)
+		io.WriteString(w, `{"ok":true}`)
+	}))
+	defer srv.Close()
+
+	resp, err := Send(context.Background(), Request{Method: "GET", URL: srv.URL})
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+
+	tm := resp.Timing
+	// The 15ms server delay guarantees TTFB and Total clear timer resolution;
+	// loopback connect/DNS can legitimately round to zero so we don't assert them.
+	if tm.Total <= 0 {
+		t.Fatalf("Total = %v, want > 0", tm.Total)
+	}
+	if tm.TTFB <= 0 {
+		t.Fatalf("TTFB = %v, want > 0", tm.TTFB)
+	}
+	if tm.TTFB > tm.Total {
+		t.Fatalf("TTFB (%v) should not exceed Total (%v)", tm.TTFB, tm.Total)
+	}
+	if tm.TLS != 0 {
+		t.Fatalf("TLS = %v, want 0 for plain HTTP", tm.TLS)
+	}
+}
+
+func TestClientTimingSeparatesRedirectsFromTheFinalRequest(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/old", func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(60 * time.Millisecond)
+		http.Redirect(w, r, "/new", http.StatusFound)
+	})
+	mux.HandleFunc("/new", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "ok")
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	resp, err := Send(context.Background(), Request{Method: "GET", URL: srv.URL + "/old"})
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	tm := resp.Timing
+	if tm.Redirect < 60*time.Millisecond {
+		t.Fatalf("Redirect = %v, want at least the 60ms spent on the first hop", tm.Redirect)
+	}
+	if wait := tm.TTFB - tm.Redirect - tm.DNS - tm.Connect - tm.TLS; wait >= 60*time.Millisecond {
+		t.Fatalf("wait = %v, the first hop leaked into the final request", wait)
+	}
+	if tm.TTFB > tm.Total {
+		t.Fatalf("TTFB (%v) should not exceed Total (%v)", tm.TTFB, tm.Total)
+	}
+}
+
 func TestClientSendsPOSTWithBody(t *testing.T) {
 	var gotBody string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

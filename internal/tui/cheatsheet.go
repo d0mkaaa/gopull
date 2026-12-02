@@ -28,8 +28,9 @@ func viewCheatsheet(w, h int) string {
 				{"alt+o", "settings"},
 				{"ctrl+e", "environment manager"},
 				{"alt+h", "history browser"},
-				{"ctrl+i", "import  (.json / .http / OpenAPI)"},
+				{"alt+i", "import  (.json / .http / OpenAPI)"},
 				{"ctrl+x", "export collection  (Postman JSON)"},
+				{"esc", "cancel request or stop stream"},
 				{"alt+q", "quit"},
 				{"?", "this cheatsheet"},
 			},
@@ -93,46 +94,71 @@ func viewCheatsheet(w, h int) string {
 		},
 	}
 
-	keyW := 26
 	accentSt := themed(lipgloss.NewStyle().Foreground(colorAccent).Bold(true))
 	mutedSt := themed(lipgloss.NewStyle().Foreground(colorMuted))
 	subtleSt := themed(lipgloss.NewStyle().Foreground(colorSubtle))
 
-	col1 := strings.Builder{}
-	col2 := strings.Builder{}
+	const gap = 3
+	cols := max(1, min(3, (w+gap)/(cheatsheetMinColumn+gap)))
+	colW := max(1, (w-gap*(cols-1))/cols)
 
-	half := len(sections) / 2
-	renderSection := func(sb *strings.Builder, sec section) {
-		sb.WriteString(accentSt.Render(sec.title) + "\n")
+	renderSection := func(sec section) string {
+		keyW := 0
 		for _, e := range sec.entries {
-			if e.action == "" {
-				sb.WriteString(mutedSt.Render("  "+e.key) + "\n")
-			} else {
-				k := subtleSt.Width(keyW).Render(e.key)
-				sb.WriteString("  " + k + "  " + hint.Render(e.action) + "\n")
+			if e.action != "" {
+				keyW = max(keyW, lipgloss.Width(e.key))
 			}
 		}
-		sb.WriteString("\n")
-	}
-
-	for i, sec := range sections {
-		if i <= half {
-			renderSection(&col1, sec)
-		} else {
-			renderSection(&col2, sec)
+		keyW = min(keyW, colW/2)
+		actionW := max(1, colW-keyW-4)
+		lines := []string{accentSt.Render(sec.title)}
+		for _, e := range sec.entries {
+			if e.action == "" {
+				lines = append(lines, mutedSt.Width(colW).Render("  "+e.key))
+				continue
+			}
+			lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top,
+				"  ",
+				subtleSt.Width(keyW).Render(e.key),
+				"  ",
+				hint.Width(actionW).Render(e.action)))
 		}
+		return lipgloss.JoinVertical(lipgloss.Left, lines...)
 	}
 
-	colW := (w - 6) / 2
-	left := themed(lipgloss.NewStyle().Width(colW)).Render(col1.String())
-	right := themed(lipgloss.NewStyle().Width(colW)).Render(col2.String())
-	body := lipgloss.JoinHorizontal(lipgloss.Top, left, "   ", right)
+	columns := make([][]string, cols)
+	heights := make([]int, cols)
+	for _, sec := range sections {
+		block := renderSection(sec)
+		shortest := 0
+		for i := range heights {
+			if heights[i] < heights[shortest] {
+				shortest = i
+			}
+		}
+		if len(columns[shortest]) > 0 {
+			columns[shortest] = append(columns[shortest], "")
+			heights[shortest]++
+		}
+		columns[shortest] = append(columns[shortest], block)
+		heights[shortest] += lipgloss.Height(block)
+	}
+
+	rendered := make([]string, 0, cols*2)
+	for i, col := range columns {
+		if i > 0 {
+			rendered = append(rendered, strings.Repeat(" ", gap))
+		}
+		rendered = append(rendered, themed(lipgloss.NewStyle().Width(colW)).Render(lipgloss.JoinVertical(lipgloss.Left, col...)))
+	}
 
 	return lipgloss.JoinVertical(lipgloss.Left,
 		sidebarTitle.Render("keybindings"),
 		"",
-		body,
+		lipgloss.JoinHorizontal(lipgloss.Top, rendered...),
 		"",
 		hint.Render("  any key to close"),
 	)
 }
+
+const cheatsheetMinColumn = 44

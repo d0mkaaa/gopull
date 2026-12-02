@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/d0mkaaa/gopull/internal/client"
@@ -76,7 +77,7 @@ func RunRequest(ctx context.Context, req store.Request, env Env, opts RunOptions
 func BuildClientRequest(req store.Request, envVars map[string]string) (client.Request, error) {
 	cr := client.Request{
 		Method:  req.Method,
-		URL:     applyPathParams(req.URL, req.Path, envVars),
+		URL:     ResolveURL(req, envVars),
 		Body:    req.Body.Raw,
 		Env:     envVars,
 		Auth:    client.Auth{Type: req.Auth.Type, Token: req.Auth.Token, User: req.Auth.User, Pass: req.Auth.Pass},
@@ -96,7 +97,6 @@ func BuildClientRequest(req store.Request, envVars map[string]string) (client.Re
 			cr.Headers[h.Key] = h.Value
 		}
 	}
-	cr.URL = applyQueryParams(cr.URL, req.Query, envVars)
 	switch req.Body.Mode {
 	case "form":
 		vals := url.Values{}
@@ -140,22 +140,64 @@ func BuildClientRequest(req store.Request, envVars map[string]string) (client.Re
 	return cr, nil
 }
 
+func ResolveURL(req store.Request, envVars map[string]string) string {
+	u := applyPathParams(req.URL, req.Path, envVars)
+	return applyQueryParams(u, req.Query, envVars)
+}
+
 func applyQueryParams(rawURL string, params []store.Param, envVars map[string]string) string {
-	if len(params) == 0 {
-		return rawURL
-	}
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return rawURL
-	}
-	q := u.Query()
+	set := url.Values{}
+	var order []string
 	for _, p := range params {
-		if p.Enabled && strings.TrimSpace(p.Key) != "" {
-			q.Set(replaceVars(strings.TrimSpace(p.Key), envVars), replaceVars(p.Value, envVars))
+		key := strings.TrimSpace(p.Key)
+		if !p.Enabled || key == "" {
+			continue
+		}
+		key = replaceVars(key, envVars)
+		if _, seen := set[key]; !seen {
+			order = append(order, key)
+		}
+		set[key] = []string{replaceVars(p.Value, envVars)}
+	}
+	if len(set) == 0 {
+		return rawURL
+	}
+	base, fragment, hasFragment := strings.Cut(rawURL, "#")
+	base, rawQuery, _ := strings.Cut(base, "?")
+	var query string
+	if existing, err := url.ParseQuery(rawQuery); err == nil {
+		for _, k := range order {
+			existing[k] = set[k]
+		}
+		query = encodeQuery(existing)
+	} else {
+		query = rawQuery + "&" + encodeQuery(set)
+	}
+	out := base + "?" + query
+	if hasFragment {
+		out += "#" + fragment
+	}
+	return out
+}
+
+func encodeQuery(v url.Values) string {
+	keys := make([]string, 0, len(v))
+	for k := range v {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for _, k := range keys {
+		for _, val := range v[k] {
+			if b.Len() > 0 {
+				b.WriteByte('&')
+			}
+			b.WriteString(escapeKeepingPlaceholders(k, url.QueryEscape))
+			b.WriteByte('=')
+			b.WriteString(escapeKeepingPlaceholders(val, url.QueryEscape))
 		}
 	}
-	u.RawQuery = q.Encode()
-	return u.String()
+	return b.String()
 }
 
 func applyPathParams(rawURL string, params []store.Param, envVars map[string]string) string {
@@ -192,12 +234,32 @@ func applyPathParams(rawURL string, params []store.Param, envVars map[string]str
 		}
 		key := rawURL[i+1 : j]
 		if v, ok := values[key]; ok {
-			b.WriteString(url.PathEscape(v))
+			b.WriteString(escapeKeepingPlaceholders(v, url.PathEscape))
 		} else {
 			b.WriteString(rawURL[i:j])
 		}
 		i = j - 1
 	}
+	return b.String()
+}
+
+func escapeKeepingPlaceholders(v string, escape func(string) string) string {
+	var b strings.Builder
+	for {
+		start := strings.Index(v, "{{")
+		if start < 0 {
+			break
+		}
+		end := strings.Index(v[start:], "}}")
+		if end < 0 {
+			break
+		}
+		end += start + 2
+		b.WriteString(escape(v[:start]))
+		b.WriteString(v[start:end])
+		v = v[end:]
+	}
+	b.WriteString(escape(v))
 	return b.String()
 }
 

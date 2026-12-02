@@ -318,196 +318,180 @@ func (m EditorModel) Update(msg tea.Msg) (EditorModel, tea.Cmd) {
 	if !m.focused {
 		return m, nil
 	}
-
 	if km, ok := msg.(tea.KeyMsg); ok {
-		if !key.Matches(km, keys.Complete) {
-			m.completionActive = false
-		}
-		switch {
-		case key.Matches(km, keys.Complete):
-			if next, ok := m.applyCompletion(); ok {
-				return next, nil
-			}
-			return m, nil
-		case key.Matches(km, keys.Next):
-			return m.tabForward()
-		case key.Matches(km, keys.Prev):
-			return m.tabBackward()
-		case key.Matches(km, keys.TabLeft):
-			m = m.prevTab()
-			return m, nil
-		case key.Matches(km, keys.TabRight):
-			m = m.nextTab()
-			return m, nil
-		case key.Matches(km, keys.BodyMode) && m.inner == eiContent && m.tab == etBody:
-			switch m.bodyMode {
-			case "raw":
-				m.bodyMode = "form"
-				m.bodyInput.Placeholder = "Key: Value\nKey2: Value2"
-			case "form":
-				m.bodyMode = "graphql"
-				if strings.TrimSpace(m.bodyInput.Value()) == "" {
-					m.bodyInput.SetValue("{\n  \"query\": \"\",\n  \"variables\": {}\n}")
-				}
-				m.bodyInput.Placeholder = "{\"query\": \"\", \"variables\": {}}"
-			case "graphql":
-				m.bodyMode = "multipart"
-				m.bodyInput.Placeholder = "name=value\nfile avatar=C:\\path\\avatar.png"
-			case "multipart":
-				m.bodyMode = "file"
-				m.bodyInput.Placeholder = "C:\\path\\body.json"
-			default:
-				m.bodyMode = "raw"
-				m.bodyInput.Placeholder = "Request body..."
-			}
-			return m, nil
-
-		case key.Matches(km, keys.PrettyPrint) && m.inner == eiContent && m.tab == etBody:
-			v := m.bodyInput.Value()
-			if formatted := prettyJSON([]byte(v)); formatted != v {
-				m.bodyInput.SetValue(formatted)
-			}
-			return m, nil
-		}
-
-		if m.inner == eiMethod {
-			switch {
-			case (km.Type == tea.KeyUp || km.Type == tea.KeyDown) && !m.methodCustom:
-				m.cycleMethod(km.Type == tea.KeyDown)
-				return m, nil
-
-			case km.Type == tea.KeySpace && !m.methodCustom:
-				m.cycleMethod(true)
-				return m, nil
-
-			case km.Type == tea.KeyRunes && !m.methodCustom:
-				// First letter key: enter custom input mode.
-				m.lastStdMethod = strings.ToUpper(strings.TrimSpace(m.method.Value()))
-				if m.lastStdMethod == "" {
-					m.lastStdMethod = "GET"
-				}
-				m.methodCustom = true
-				m.method.SetValue(strings.ToUpper(string(km.Runes)))
-				return m, nil
-
-			case km.Type == tea.KeyEsc && m.methodCustom:
-				m.methodCustom = false
-				m.method.SetValue(m.lastStdMethod)
-				return m, nil
-			}
-		}
-
-		if m.inner == eiContent && m.tab == etAuth && m.authField < 0 {
-			switch km.Type {
-			case tea.KeyLeft:
-				m.authKind = authKind((int(m.authKind) + len(authKindNames) - 1) % len(authKindNames))
-				return m, nil
-			case tea.KeyRight:
-				m.authKind = authKind((int(m.authKind) + 1) % len(authKindNames))
-				return m, nil
-			case tea.KeyEnter:
-				if m.authKind != akNone {
-					m.authField = 0
-					m = m.focusAuthField()
-				}
-				return m, nil
-			}
-		}
-
-		if m.inner == eiContent && m.tab == etParams {
-			switch km.Type {
-			case tea.KeyUp, tea.KeyDown:
-				if m.paramsField == 0 {
-					m.paramsField = 1
-				} else {
-					m.paramsField = 0
-				}
-				m = m.focusContent()
-				return m, nil
-			}
-		}
-
-		if m.inner == eiContent && m.tab == etOpts {
-			switch km.Type {
-			case tea.KeyUp:
-				if m.optsField > 0 {
-					m.optsField--
-					m = m.focusOptsField()
-				}
-				return m, nil
-			case tea.KeyDown:
-				if m.optsField < 7 {
-					m.optsField++
-					m = m.focusOptsField()
-				}
-				return m, nil
-			case tea.KeyLeft, tea.KeyRight:
-				switch m.optsField {
-				case 0:
-					m.skipVerify = !m.skipVerify
-				case 1:
-					m.disableRedirects = !m.disableRedirects
-				case 2:
-					m.useCookieJar = !m.useCookieJar
-				}
-				return m, nil
-			}
-		}
-
-		// detect curl paste: on Tab (leaving URL field) or Enter (confirm in URL field)
-		if m.inner == eiURL && (km.Type == tea.KeyTab || km.Type == tea.KeyEnter) {
-			if val := strings.TrimSpace(m.url.Value()); curlparse.LooksLikeCurl(val) {
-				if parsed, err := curlparse.Parse(val); err == nil {
-					return m.Load(&parsed, m.collectionID), nil
-				}
-			}
+		var cmd tea.Cmd
+		var handled bool
+		if m, cmd, handled = m.handleKey(km); handled {
+			return m, cmd
 		}
 	}
+	return m.updateInput(msg)
+}
 
+func (m EditorModel) handleKey(km tea.KeyMsg) (EditorModel, tea.Cmd, bool) {
+	if !key.Matches(km, keys.Complete) {
+		m.completionActive = false
+	}
+	if parsed, ok := m.pastedCurl(km); ok {
+		return m.Load(&parsed, m.collectionID), nil, true
+	}
+	inBody := m.inner == eiContent && m.tab == etBody
+	switch {
+	case key.Matches(km, keys.Complete):
+		if next, ok := m.applyCompletion(); ok {
+			return next, nil, true
+		}
+		return m, nil, true
+	case key.Matches(km, keys.Next):
+		next, cmd := m.tabForward()
+		return next, cmd, true
+	case key.Matches(km, keys.Prev):
+		next, cmd := m.tabBackward()
+		return next, cmd, true
+	case key.Matches(km, keys.TabLeft):
+		return m.prevTab(), nil, true
+	case key.Matches(km, keys.TabRight):
+		return m.nextTab(), nil, true
+	case key.Matches(km, keys.BodyMode) && inBody:
+		return m.cycleBodyMode(), nil, true
+	case key.Matches(km, keys.PrettyPrint) && inBody:
+		if v := m.bodyInput.Value(); prettyJSON([]byte(v)) != v {
+			m.bodyInput.SetValue(prettyJSON([]byte(v)))
+		}
+		return m, nil, true
+	}
+
+	switch {
+	case m.inner == eiMethod:
+		return m.handleMethodKey(km)
+	case m.inner == eiContent && m.tab == etAuth && m.authField < 0:
+		return m.handleAuthKindKey(km)
+	case m.inner == eiContent && m.tab == etParams && (km.Type == tea.KeyUp || km.Type == tea.KeyDown):
+		m.paramsField = 1 - m.paramsField
+		return m.focusContent(), nil, true
+	case m.inner == eiContent && m.tab == etOpts:
+		return m.handleOptsKey(km)
+	}
+	return m, nil, false
+}
+
+func (m EditorModel) pastedCurl(km tea.KeyMsg) (store.Request, bool) {
+	if m.inner != eiURL || (km.Type != tea.KeyTab && km.Type != tea.KeyEnter) {
+		return store.Request{}, false
+	}
+	val := strings.TrimSpace(m.url.Value())
+	if !curlparse.LooksLikeCurl(val) {
+		return store.Request{}, false
+	}
+	parsed, err := curlparse.Parse(val)
+	return parsed, err == nil
+}
+
+func (m EditorModel) cycleBodyMode() EditorModel {
+	switch m.bodyMode {
+	case "raw":
+		m.bodyMode = "form"
+		m.bodyInput.Placeholder = "Key: Value\nKey2: Value2"
+	case "form":
+		m.bodyMode = "graphql"
+		if strings.TrimSpace(m.bodyInput.Value()) == "" {
+			m.bodyInput.SetValue("{\n  \"query\": \"\",\n  \"variables\": {}\n}")
+		}
+		m.bodyInput.Placeholder = "{\"query\": \"\", \"variables\": {}}"
+	case "graphql":
+		m.bodyMode = "multipart"
+		m.bodyInput.Placeholder = "name=value\nfile avatar=C:\\path\\avatar.png"
+	case "multipart":
+		m.bodyMode = "file"
+		m.bodyInput.Placeholder = "C:\\path\\body.json"
+	default:
+		m.bodyMode = "raw"
+		m.bodyInput.Placeholder = "Request body..."
+	}
+	return m
+}
+
+func (m EditorModel) handleMethodKey(km tea.KeyMsg) (EditorModel, tea.Cmd, bool) {
+	switch {
+	case m.methodCustom && km.Type == tea.KeyEsc:
+		m.methodCustom = false
+		m.method.SetValue(m.lastStdMethod)
+	case m.methodCustom:
+		return m, nil, false
+	case km.Type == tea.KeyUp || km.Type == tea.KeyDown:
+		m.cycleMethod(km.Type == tea.KeyDown)
+	case km.Type == tea.KeySpace:
+		m.cycleMethod(true)
+	case km.Type == tea.KeyRunes:
+		m.lastStdMethod = strings.ToUpper(strings.TrimSpace(m.method.Value()))
+		if m.lastStdMethod == "" {
+			m.lastStdMethod = "GET"
+		}
+		m.methodCustom = true
+		m.method.SetValue(strings.ToUpper(string(km.Runes)))
+	default:
+		return m, nil, false
+	}
+	return m, nil, true
+}
+
+func (m EditorModel) handleAuthKindKey(km tea.KeyMsg) (EditorModel, tea.Cmd, bool) {
+	n := len(authKindNames)
+	switch km.Type {
+	case tea.KeyLeft:
+		m.authKind = authKind((int(m.authKind) + n - 1) % n)
+	case tea.KeyRight:
+		m.authKind = authKind((int(m.authKind) + 1) % n)
+	case tea.KeyEnter:
+		if m.authKind != akNone {
+			m.authField = 0
+			m = m.focusAuthField()
+		}
+	default:
+		return m, nil, false
+	}
+	return m, nil, true
+}
+
+func (m EditorModel) handleOptsKey(km tea.KeyMsg) (EditorModel, tea.Cmd, bool) {
+	switch km.Type {
+	case tea.KeyUp:
+		if m.optsField > 0 {
+			m.optsField--
+			m = m.focusOptsField()
+		}
+	case tea.KeyDown:
+		if m.optsField < 7 {
+			m.optsField++
+			m = m.focusOptsField()
+		}
+	case tea.KeyLeft, tea.KeyRight:
+		switch m.optsField {
+		case 0:
+			m.skipVerify = !m.skipVerify
+		case 1:
+			m.disableRedirects = !m.disableRedirects
+		case 2:
+			m.useCookieJar = !m.useCookieJar
+		}
+	default:
+		return m, nil, false
+	}
+	return m, nil, true
+}
+
+func (m EditorModel) updateInput(msg tea.Msg) (EditorModel, tea.Cmd) {
 	var cmd tea.Cmd
 	switch m.inner {
 	case eiMethod:
 		m.method, cmd = m.method.Update(msg)
-		if m.methodCustom {
-			if v := strings.ToUpper(m.method.Value()); v != m.method.Value() {
-				m.method.SetValue(v)
-			}
+		if v := strings.ToUpper(m.method.Value()); m.methodCustom && v != m.method.Value() {
+			m.method.SetValue(v)
 		}
 	case eiURL:
 		m.url, cmd = m.url.Update(msg)
 	case eiContent:
-		switch m.tab {
-		case etBody:
-			m.bodyInput, cmd = m.bodyInput.Update(msg)
-		case etParams:
-			switch m.paramsField {
-			case 1:
-				m.pathInput, cmd = m.pathInput.Update(msg)
-			default:
-				m.queryInput, cmd = m.queryInput.Update(msg)
-			}
-		case etHeaders:
-			m.headersInput, cmd = m.headersInput.Update(msg)
-		case etTests:
-			m.testsInput, cmd = m.testsInput.Update(msg)
-		case etAuth:
-			if m.authField >= 0 {
-				cmd = m.updateAuthInput(msg)
-			}
-		case etOpts:
-			switch m.optsField {
-			case 3:
-				m.proxyInput, cmd = m.proxyInput.Update(msg)
-			case 4:
-				m.perReqTimeout, cmd = m.perReqTimeout.Update(msg)
-			case 5:
-				m.caBundleInput, cmd = m.caBundleInput.Update(msg)
-			case 6:
-				m.clientCertInput, cmd = m.clientCertInput.Update(msg)
-			case 7:
-				m.clientKeyInput, cmd = m.clientKeyInput.Update(msg)
-			}
-		}
+		cmd = m.updateContentInput(msg)
 	}
 	return m, cmd
 }
@@ -668,6 +652,48 @@ func (m EditorModel) focusAuthField() EditorModel {
 		}
 	}
 	return m
+}
+
+func (m *EditorModel) updateContentInput(msg tea.Msg) tea.Cmd {
+	var cmd tea.Cmd
+	switch m.tab {
+	case etBody:
+		m.bodyInput, cmd = m.bodyInput.Update(msg)
+	case etParams:
+		if m.paramsField == 1 {
+			m.pathInput, cmd = m.pathInput.Update(msg)
+		} else {
+			m.queryInput, cmd = m.queryInput.Update(msg)
+		}
+	case etHeaders:
+		m.headersInput, cmd = m.headersInput.Update(msg)
+	case etTests:
+		m.testsInput, cmd = m.testsInput.Update(msg)
+	case etAuth:
+		if m.authField >= 0 {
+			cmd = m.updateAuthInput(msg)
+		}
+	case etOpts:
+		cmd = m.updateOptsInput(msg)
+	}
+	return cmd
+}
+
+func (m *EditorModel) updateOptsInput(msg tea.Msg) tea.Cmd {
+	inputs := map[int]*textinput.Model{
+		3: &m.proxyInput,
+		4: &m.perReqTimeout,
+		5: &m.caBundleInput,
+		6: &m.clientCertInput,
+		7: &m.clientKeyInput,
+	}
+	input, ok := inputs[m.optsField]
+	if !ok {
+		return nil
+	}
+	var cmd tea.Cmd
+	*input, cmd = input.Update(msg)
+	return cmd
 }
 
 func (m *EditorModel) updateAuthInput(msg tea.Msg) tea.Cmd {
@@ -1182,10 +1208,8 @@ func (m EditorModel) viewOpts() string {
 	)
 }
 
-// IsEditingContent returns true when the user is actively typing in a textarea
-// or text field - used to suppress global single-character shortcuts like `?`.
-func (m EditorModel) IsEditingContent() bool {
-	return m.focused && m.inner == eiContent
+func (m EditorModel) TakesText() bool {
+	return m.focused && (m.inner != eiMethod || m.methodCustom)
 }
 
 func (m EditorModel) Focus() EditorModel {

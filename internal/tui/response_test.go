@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/d0mkaaa/gopull/internal/client"
 )
 
 func makeResponse() ResponseModel {
@@ -19,6 +22,7 @@ func makeResult(code int, body string) *result {
 		http.StatusText(code),
 		code,
 		100*time.Millisecond,
+		nil,
 	)
 }
 
@@ -198,6 +202,7 @@ func TestBuildResultTrimsMIMEParams(t *testing.T) {
 		http.Header{"Content-Type": []string{"application/json; charset=utf-8"}},
 		"200 OK", 200,
 		0,
+		nil,
 	)
 	if r.contentType != "application/json" {
 		t.Errorf("contentType: got %q, want %q", r.contentType, "application/json")
@@ -233,6 +238,7 @@ func TestResponsePreviewExtractsHTMLText(t *testing.T) {
 		"200 OK",
 		200,
 		12*time.Millisecond,
+		nil,
 	)
 	m := makeResponse().SetResult(r)
 
@@ -240,6 +246,44 @@ func TestResponsePreviewExtractsHTMLText(t *testing.T) {
 	for _, want := range []string{"html", "Hello", "Welcome", "Readable text."} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("preview missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestTimingWaitExcludesRedirectTime(t *testing.T) {
+	tm := &client.Timing{
+		Redirect: 300 * time.Millisecond,
+		DNS:      10 * time.Millisecond,
+		TTFB:     350 * time.Millisecond,
+		Total:    360 * time.Millisecond,
+	}
+	out := strings.Join(timingLines(tm, 80, true), "\n")
+	if !strings.Contains(out, "redirect") || !strings.Contains(out, "300ms") {
+		t.Fatalf("redirect phase missing:\n%s", out)
+	}
+	if !strings.Contains(out, "wait") || !strings.Contains(out, "40ms") {
+		t.Fatalf("wait should be 40ms after removing redirect and dns:\n%s", out)
+	}
+}
+
+func TestWrapTextIgnoresColorCodesWhenMeasuring(t *testing.T) {
+	line := highlight([]byte(`{"name": "Ada Example", "active": true}`), "application/json")
+	if strings.Contains(line, "\n") {
+		t.Fatalf("highlighted sample unexpectedly spans lines: %q", line)
+	}
+	if got := wrapText(line, 60); strings.Count(got, "\n") != 0 {
+		t.Fatalf("a 39-column highlighted line wrapped at width 60:\n%s", got)
+	}
+}
+
+func TestWrapTextKeepsIndentationOnWrappedLines(t *testing.T) {
+	got := wrapText(`    "description": "one two three four five six"`, 30)
+	for _, line := range strings.Split(got, "\n") {
+		if !strings.HasPrefix(line, "    ") {
+			t.Fatalf("wrapped line lost its indent: %q\nfull:\n%s", line, got)
+		}
+		if lipgloss.Width(line) > 30 {
+			t.Fatalf("line wider than 30: %q", line)
 		}
 	}
 }
